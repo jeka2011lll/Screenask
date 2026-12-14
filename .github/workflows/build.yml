@@ -1,0 +1,513 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Create project files
+        run: |
+          mkdir ScreenAsk && cd ScreenAsk
+          mkdir -p app
+          cat > app/build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.screenask"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.screenask"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF_FILE
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@android:drawable/ic_menu_search"
+                  android:label="ScreenAsk"
+                  android:theme="@android:style/Theme.DeviceDefault.Light">
+
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".OverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaProjection" />
+              </application>
+          </manifest>
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/screenask
+          cat > app/src/main/java/com/example/screenask/MainActivity.kt <<'EOF_FILE'
+          package com.example.screenask
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.media.projection.MediaProjectionManager
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.text.InputType
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+
+          class MainActivity : Activity() {
+
+              private val reqCapture = 1
+              private lateinit var keyInput: EditText
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val prefs = getSharedPreferences("p", MODE_PRIVATE)
+                  val pad = (16 * resources.displayMetrics.density).toInt()
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(pad, pad * 2, pad, pad)
+                  }
+
+                  val info = TextView(this).apply {
+                      text = "Плавающая кнопка поверх всех приложений. Нажми её — приложение сделает скриншот и покажет ответ."
+                      textSize = 16f
+                  }
+
+                  keyInput = EditText(this).apply {
+                      hint = "Claude API key (sk-ant-...)"
+                      setText(prefs.getString("key", ""))
+                      inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                  }
+
+                  val btnPerm = Button(this).apply {
+                      text = "1. Разрешить показ поверх окон"
+                      setOnClickListener {
+                          startActivity(
+                              Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                          )
+                      }
+                  }
+
+                  val btnStart = Button(this).apply {
+                      text = "2. Запустить"
+                      setOnClickListener { start(prefs) }
+                  }
+
+                  val btnStop = Button(this).apply {
+                      text = "Остановить"
+                      setOnClickListener {
+                          startService(Intent(this@MainActivity, OverlayService::class.java).setAction("STOP"))
+                      }
+                  }
+
+                  listOf(info, keyInput, btnPerm, btnStart, btnStop).forEach { root.addView(it) }
+                  setContentView(root)
+              }
+
+              private fun start(prefs: android.content.SharedPreferences) {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(this, "Сначала разреши показ поверх окон (кнопка 1)", Toast.LENGTH_LONG).show()
+                      return
+                  }
+                  val key = keyInput.text.toString().trim()
+                  if (key.isEmpty()) {
+                      Toast.makeText(this, "Вставь API key", Toast.LENGTH_LONG).show()
+                      return
+                  }
+                  prefs.edit().putString("key", key).apply()
+
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+                  }
+                  val mpm = getSystemService(MediaProjectionManager::class.java)
+                  @Suppress("DEPRECATION")
+                  startActivityForResult(mpm.createScreenCaptureIntent(), reqCapture)
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == reqCapture && resultCode == RESULT_OK && data != null) {
+                      val i = Intent(this, OverlayService::class.java)
+                          .putExtra("code", resultCode)
+                          .putExtra("data", data)
+                      startForegroundService(i)
+                      moveTaskToBack(true)
+                  }
+              }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/screenask
+          cat > app/src/main/java/com/example/screenask/OverlayService.kt <<'EOF_FILE'
+          package com.example.screenask
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.graphics.Bitmap
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.graphics.drawable.GradientDrawable
+          import android.hardware.display.DisplayManager
+          import android.hardware.display.VirtualDisplay
+          import android.media.Image
+          import android.media.ImageReader
+          import android.media.projection.MediaProjection
+          import android.media.projection.MediaProjectionManager
+          import android.os.Build
+          import android.os.Handler
+          import android.os.HandlerThread
+          import android.os.IBinder
+          import android.os.Looper
+          import android.util.Base64
+          import android.util.DisplayMetrics
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.WindowManager
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.ByteArrayOutputStream
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          class OverlayService : Service() {
+
+              private lateinit var wm: WindowManager
+              private val main = Handler(Looper.getMainLooper())
+              private lateinit var bgThread: HandlerThread
+              private lateinit var bg: Handler
+
+              private var projection: MediaProjection? = null
+              private var reader: ImageReader? = null
+              private var virtualDisplay: VirtualDisplay? = null
+              @Volatile private var latest: Image? = null
+
+              private var container: LinearLayout? = null
+              private var panel: ScrollView? = null
+              private lateinit var answer: TextView
+              private lateinit var params: WindowManager.LayoutParams
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent == null || intent.action == "STOP") {
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+                  startAsForeground()
+
+                  val code = intent.getIntExtra("code", 0)
+                  val data: Intent? = if (Build.VERSION.SDK_INT >= 33)
+                      intent.getParcelableExtra("data", Intent::class.java)
+                  else @Suppress("DEPRECATION") intent.getParcelableExtra("data")
+                  if (data == null) {
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+
+                  bgThread = HandlerThread("capture").also { it.start() }
+                  bg = Handler(bgThread.looper)
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+
+                  setupProjection(code, data)
+                  showOverlay()
+                  return START_NOT_STICKY
+              }
+
+              private fun startAsForeground() {
+                  val nm = getSystemService(NotificationManager::class.java)
+                  nm.createNotificationChannel(
+                      NotificationChannel("screenask", "ScreenAsk", NotificationManager.IMPORTANCE_LOW)
+                  )
+                  val n = Notification.Builder(this, "screenask")
+                      .setSmallIcon(android.R.drawable.ic_menu_search)
+                      .setContentTitle("ScreenAsk работает")
+                      .setContentText("Плавающая кнопка активна")
+                      .build()
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                  } else {
+                      startForeground(1, n)
+                  }
+              }
+
+              private fun setupProjection(code: Int, data: Intent) {
+                  val mpm = getSystemService(MediaProjectionManager::class.java)
+                  val p = mpm.getMediaProjection(code, data)
+                  p.registerCallback(object : MediaProjection.Callback() {
+                      override fun onStop() { main.post { stopSelf() } }
+                  }, main)
+                  projection = p
+
+                  val dm = DisplayMetrics()
+                  @Suppress("DEPRECATION")
+                  wm.defaultDisplay.getRealMetrics(dm)
+
+                  val r = ImageReader.newInstance(dm.widthPixels, dm.heightPixels, PixelFormat.RGBA_8888, 2)
+                  r.setOnImageAvailableListener({ rd ->
+                      val img = rd.acquireLatestImage() ?: return@setOnImageAvailableListener
+                      latest?.close()
+                      latest = img
+                  }, bg)
+                  reader = r
+
+                  virtualDisplay = p.createVirtualDisplay(
+                      "screenask", dm.widthPixels, dm.heightPixels, dm.densityDpi,
+                      DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, null
+                  )
+              }
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun showOverlay() {
+                  val handle = TextView(this).apply {
+                      text = "🔍"
+                      textSize = 24f
+                      gravity = Gravity.CENTER
+                      setPadding(dp(14), dp(10), dp(14), dp(10))
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.OVAL
+                          setColor(Color.parseColor("#CC1E1E2E"))
+                      }
+                  }
+                  val close = TextView(this).apply {
+                      text = "✕"
+                      textSize = 16f
+                      setTextColor(Color.WHITE)
+                      setPadding(dp(10), dp(6), dp(10), dp(6))
+                      setOnClickListener { stopSelf() }
+                  }
+                  val row = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      addView(handle)
+                      addView(close)
+                  }
+
+                  answer = TextView(this).apply {
+                      setTextColor(Color.WHITE)
+                      textSize = 15f
+                      setPadding(dp(12), dp(10), dp(12), dp(10))
+                  }
+                  val sv = ScrollView(this).apply {
+                      visibility = View.GONE
+                      background = GradientDrawable().apply {
+                          cornerRadius = dp(14).toFloat()
+                          setColor(Color.parseColor("#EE1E1E2E"))
+                      }
+                      addView(answer)
+                  }
+                  panel = sv
+
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      addView(row)
+                      addView(sv, LinearLayout.LayoutParams(dp(290), dp(260)))
+                  }
+                  container = box
+
+                  params = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP or Gravity.START
+                      x = dp(8)
+                      y = dp(220)
+                  }
+
+                  // Перетаскивание за кнопку; короткий тап = скан экрана
+                  var startX = 0; var startY = 0; var touchX = 0f; var touchY = 0f; var moved = false
+                  handle.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> {
+                              startX = params.x; startY = params.y
+                              touchX = e.rawX; touchY = e.rawY; moved = false
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              val dx = (e.rawX - touchX).toInt()
+                              val dy = (e.rawY - touchY).toInt()
+                              if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true
+                              params.x = startX + dx
+                              params.y = startY + dy
+                              wm.updateViewLayout(box, params)
+                          }
+                          MotionEvent.ACTION_UP -> if (!moved) scan()
+                      }
+                      true
+                  }
+
+                  wm.addView(box, params)
+              }
+
+              private fun scan() {
+                  // Прячем наше окно, чтобы оно не попало в скриншот
+                  container?.visibility = View.INVISIBLE
+                  bg.postDelayed({
+                      val img = latest
+                      val bmp = img?.let { toBitmap(it) }
+                      main.post {
+                          container?.visibility = View.VISIBLE
+                          panel?.visibility = View.VISIBLE
+                          answer.text = if (bmp == null) "Не удалось получить кадр, попробуй ещё раз." else "Думаю…"
+                      }
+                      if (bmp != null) {
+                          Thread {
+                              val text = try { ask(toBase64(bmp)) } catch (e: Exception) { "Ошибка: ${e.message}" }
+                              main.post { answer.text = text }
+                          }.start()
+                      }
+                  }, 300)
+              }
+
+              private fun toBitmap(img: Image): Bitmap {
+                  val p = img.planes[0]
+                  val rowPad = p.rowStride - p.pixelStride * img.width
+                  val full = Bitmap.createBitmap(img.width + rowPad / p.pixelStride, img.height, Bitmap.Config.ARGB_8888)
+                  p.buffer.rewind()
+                  full.copyPixelsFromBuffer(p.buffer)
+                  return if (rowPad == 0) full else Bitmap.createBitmap(full, 0, 0, img.width, img.height)
+              }
+
+              private fun toBase64(bmp: Bitmap): String {
+                  val maxSide = 1280f
+                  val scale = minOf(1f, maxSide / maxOf(bmp.width, bmp.height))
+                  val scaled = if (scale < 1f)
+                      Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true)
+                  else bmp
+                  val out = ByteArrayOutputStream()
+                  scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                  return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+              }
+
+              private fun ask(b64: String): String {
+                  val key = getSharedPreferences("p", MODE_PRIVATE).getString("key", "") ?: ""
+                  val prompt = "Это скриншот экрана телефона. Если на нём есть вопрос или задание, дай короткий и точный ответ. " +
+                      "Если нет, в двух предложениях опиши, что на экране. Отвечай на языке текста на экране, без markdown."
+
+                  val content = JSONArray()
+                      .put(JSONObject().put("type", "image").put("source", JSONObject()
+                          .put("type", "base64").put("media_type", "image/jpeg").put("data", b64)))
+                      .put(JSONObject().put("type", "text").put("text", prompt))
+                  val body = JSONObject()
+                      .put("model", "claude-sonnet-5-5")
+                      .put("max_tokens", 1000)
+                      .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+
+                  val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
+                  c.requestMethod = "POST"
+                  c.connectTimeout = 15000
+                  c.readTimeout = 60000
+                  c.doOutput = true
+                  c.setRequestProperty("content-type", "application/json")
+                  c.setRequestProperty("x-api-key", key)
+                  c.setRequestProperty("anthropic-version", "2023-06-01")
+                  c.outputStream.use { it.write(body.toString().toByteArray()) }
+
+                  val code = c.responseCode
+                  val stream = if (code in 200..299) c.inputStream else c.errorStream
+                  val text = stream.bufferedReader().readText()
+                  if (code !in 200..299) return "Ошибка $code: ${text.take(300)}"
+
+                  val arr = JSONObject(text).getJSONArray("content")
+                  return buildString {
+                      for (i in 0 until arr.length()) {
+                          val o = arr.getJSONObject(i)
+                          if (o.optString("type") == "text") append(o.getString("text"))
+                      }
+                  }.ifBlank { "Пустой ответ" }
+              }
+
+              override fun onDestroy() {
+                  try { container?.let { wm.removeView(it) } } catch (_: Exception) {}
+                  container = null
+                  latest?.close(); latest = null
+                  virtualDisplay?.release()
+                  reader?.close()
+                  projection?.stop()
+                  if (::bgThread.isInitialized) bgThread.quitSafely()
+                  super.onDestroy()
+              }
+          }
+          EOF_FILE
+          cat > build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.0" apply false
+          }
+          EOF_FILE
+          cat > gradle.properties <<'EOF_FILE'
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          EOF_FILE
+          mkdir -p gradle/wrapper
+          cat > gradle/wrapper/gradle-wrapper.properties <<'EOF_FILE'
+          distributionBase=GRADLE_USER_HOME
+          distributionPath=wrapper/dists
+          distributionUrl=https\://services.gradle.org/distributions/gradle-8.7-bin.zip
+          zipStoreBase=GRADLE_USER_HOME
+          zipStorePath=wrapper/dists
+          EOF_FILE
+          cat > settings.gradle.kts <<'EOF_FILE'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "ScreenAsk"
+          include(":app")
+          EOF_FILE
+      - name: Build
+        run: cd ScreenAsk && gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScreenAsk-apk
+          path: ScreenAsk/app/build/outputs/apk/debug/app-debug.apk
