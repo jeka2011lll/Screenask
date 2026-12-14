@@ -56,9 +56,12 @@ jobs:
                   android:allowBackup="false"
                   android:icon="@android:drawable/ic_menu_search"
                   android:label="ScreenAsk"
-                  android:theme="@android:style/Theme.DeviceDefault.Light">
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
-                  <activity android:name=".MainActivity" android:exported="true">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -79,70 +82,179 @@ jobs:
           import android.Manifest
           import android.app.Activity
           import android.content.Intent
+          import android.content.SharedPreferences
+          import android.content.res.ColorStateList
+          import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
+          import android.graphics.drawable.RippleDrawable
           import android.media.projection.MediaProjectionManager
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
           import android.text.InputType
+          import android.view.Gravity
+          import android.view.ViewGroup
           import android.widget.Button
           import android.widget.EditText
+          import android.widget.FrameLayout
           import android.widget.LinearLayout
+          import android.widget.ScrollView
           import android.widget.TextView
           import android.widget.Toast
+          import java.util.Calendar
 
           class MainActivity : Activity() {
 
               private val reqCapture = 1
               private lateinit var keyInput: EditText
 
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun rounded(fill: Int, stroke: Int = 0, strokeDp: Int = 0, radiusDp: Int = 26) =
+                  GradientDrawable().apply {
+                      cornerRadius = dp(radiusDp).toFloat()
+                      setColor(fill)
+                      if (strokeDp > 0) setStroke(dp(strokeDp), stroke)
+                  }
+
+              private fun tv(text: String, size: Float, color: String, bold: Boolean = false) =
+                  TextView(this).apply {
+                      this.text = text
+                      textSize = size
+                      setTextColor(Color.parseColor(color))
+                      gravity = Gravity.CENTER
+                      if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                  }
+
+              private fun xmasButton(text: String, fill: String, outlined: Boolean = false, onClick: () -> Unit) =
+                  Button(this).apply {
+                      this.text = text
+                      setAllCaps(false)
+                      setTextColor(Color.WHITE)
+                      textSize = 16f
+                      stateListAnimator = null
+                      val bg = if (outlined)
+                          rounded(Color.TRANSPARENT, Color.parseColor("#88FFFFFF"), 1)
+                      else
+                          rounded(Color.parseColor(fill))
+                      background = RippleDrawable(ColorStateList.valueOf(0x44FFFFFF), bg, null)
+                      setOnClickListener { onClick() }
+                      layoutParams = LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, dp(54)
+                      ).apply { topMargin = dp(12) }
+                  }
+
+              private fun daysWord(n: Int): String {
+                  val m100 = n % 100
+                  val m10 = n % 10
+                  if (m100 in 11..14) return "дней"
+                  return when (m10) {
+                      1 -> "день"
+                      2, 3, 4 -> "дня"
+                      else -> "дней"
+                  }
+              }
+
+              private fun daysToNewYear(): Int {
+                  val now = Calendar.getInstance()
+                  val ny = Calendar.getInstance().apply {
+                      set(now.get(Calendar.YEAR) + 1, Calendar.JANUARY, 1, 0, 0, 0)
+                      set(Calendar.MILLISECOND, 0)
+                  }
+                  val day = 86_400_000L
+                  return ((ny.timeInMillis - now.timeInMillis + day - 1) / day).toInt()
+              }
+
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   val prefs = getSharedPreferences("p", MODE_PRIVATE)
-                  val pad = (16 * resources.displayMetrics.density).toInt()
 
-                  val root = LinearLayout(this).apply {
+                  window.statusBarColor = Color.parseColor("#0B1D3A")
+                  window.navigationBarColor = Color.parseColor("#1B3B6F")
+
+                  val root = FrameLayout(this).apply {
+                      background = GradientDrawable(
+                          GradientDrawable.Orientation.TOP_BOTTOM,
+                          intArrayOf(Color.parseColor("#0B1D3A"), Color.parseColor("#14305E"), Color.parseColor("#1B3B6F"))
+                      )
+                  }
+                  root.addView(SnowView(this), FrameLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+                  val month = Calendar.getInstance().get(Calendar.MONTH)
+                  val title = when (month) {
+                      Calendar.DECEMBER -> "С наступающим! ✨"
+                      Calendar.JANUARY -> "С Новым годом! 🎉"
+                      else -> "ScreenAsk"
+                  }
+
+                  val col = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setPadding(pad, pad * 2, pad, pad)
+                      gravity = Gravity.CENTER_HORIZONTAL
+                      setPadding(dp(20), dp(72), dp(20), dp(24))
                   }
-
-                  val info = TextView(this).apply {
-                      text = "Плавающая кнопка поверх всех приложений. Нажми её — приложение сделает скриншот и покажет ответ."
-                      textSize = 16f
+                  col.addView(tv("🎄", 64f, "#FFFFFF"))
+                  col.addView(tv(title, 28f, "#FFFFFF", true))
+                  if (month != Calendar.JANUARY) {
+                      val n = daysToNewYear()
+                      col.addView(tv("До Нового года: $n ${daysWord(n)} ❄", 15f, "#FFD369").apply {
+                          setPadding(0, dp(6), 0, 0)
+                      })
                   }
+                  col.addView(tv("Нажми 🎄 поверх любого приложения и получи ответ по экрану", 14f, "#C9D6F2").apply {
+                      setPadding(0, dp(10), 0, 0)
+                  })
 
                   keyInput = EditText(this).apply {
-                      hint = "API key: Gemini (AIza...) или Claude (sk-ant-...)"
+                      hint = "AIza... или sk-ant-..."
                       setText(prefs.getString("key", ""))
+                      setTextColor(Color.WHITE)
+                      setHintTextColor(Color.parseColor("#88FFFFFF"))
+                      textSize = 15f
                       inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                      setPadding(dp(14), dp(12), dp(14), dp(12))
+                      background = rounded(Color.parseColor("#26FFFFFF"), Color.parseColor("#44FFFFFF"), 1, 14)
+                      layoutParams = LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                      ).apply { topMargin = dp(8) }
                   }
 
-                  val btnPerm = Button(this).apply {
-                      text = "1. Разрешить показ поверх окон"
-                      setOnClickListener {
-                          startActivity(
-                              Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-                          )
-                      }
+                  val card = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      background = rounded(Color.parseColor("#26FFFFFF"), Color.parseColor("#44FFFFFF"), 1, 22)
+                      setPadding(dp(16), dp(16), dp(16), dp(16))
                   }
+                  card.addView(tv("🔑 API ключ (Gemini или Claude)", 13f, "#C9D6F2").apply { gravity = Gravity.START })
+                  card.addView(keyInput)
+                  card.addView(xmasButton("1. Разрешить показ поверх окон", "#2E8B57") {
+                      startActivity(
+                          Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                      )
+                  })
+                  card.addView(xmasButton("2. Запустить 🎅", "#D62839") { start(prefs) })
+                  card.addView(xmasButton("Остановить", "#000000", true) {
+                      startService(Intent(this, OverlayService::class.java).setAction("STOP"))
+                  })
+                  col.addView(card, LinearLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                  ).apply { topMargin = dp(20) })
 
-                  val btnStart = Button(this).apply {
-                      text = "2. Запустить"
-                      setOnClickListener { start(prefs) }
-                  }
+                  col.addView(tv("🎁  ⭐  🎁", 18f, "#FFFFFF").apply { setPadding(0, dp(20), 0, 0) })
 
-                  val btnStop = Button(this).apply {
-                      text = "Остановить"
-                      setOnClickListener {
-                          startService(Intent(this@MainActivity, OverlayService::class.java).setAction("STOP"))
-                      }
-                  }
+                  val scroll = ScrollView(this).apply { isFillViewport = true }
+                  scroll.addView(col, ViewGroup.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                  root.addView(scroll, FrameLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-                  listOf(info, keyInput, btnPerm, btnStart, btnStop).forEach { root.addView(it) }
+                  root.addView(GarlandView(this), FrameLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+
                   setContentView(root)
               }
 
-              private fun start(prefs: android.content.SharedPreferences) {
+              private fun start(prefs: SharedPreferences) {
                   if (!Settings.canDrawOverlays(this)) {
                       Toast.makeText(this, "Сначала разреши показ поверх окон (кнопка 1)", Toast.LENGTH_LONG).show()
                       return
@@ -304,16 +416,44 @@ jobs:
 
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+              private fun attachDrag(v: View, onClick: () -> Unit) {
+                  var startX = 0; var startY = 0; var touchX = 0f; var touchY = 0f; var moved = false
+                  v.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> {
+                              startX = params.x; startY = params.y
+                              touchX = e.rawX; touchY = e.rawY; moved = false
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              val dx = (e.rawX - touchX).toInt()
+                              val dy = (e.rawY - touchY).toInt()
+                              if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true
+                              params.x = startX + dx
+                              params.y = startY + dy
+                              container?.let { wm.updateViewLayout(it, params) }
+                          }
+                          MotionEvent.ACTION_UP -> if (!moved) onClick()
+                      }
+                      true
+                  }
+              }
+
               private fun showOverlay() {
                   val handle = TextView(this).apply {
-                      text = "🔍"
+                      text = "🎄"
                       textSize = 24f
                       gravity = Gravity.CENTER
                       setPadding(dp(14), dp(10), dp(14), dp(10))
                       background = GradientDrawable().apply {
                           shape = GradientDrawable.OVAL
-                          setColor(Color.parseColor("#CC1E1E2E"))
+                          setColor(Color.parseColor("#E6D62839"))
                       }
+                  }
+                  val minimize = TextView(this).apply {
+                      text = "—"
+                      textSize = 16f
+                      setTextColor(Color.WHITE)
+                      setPadding(dp(10), dp(6), dp(10), dp(6))
                   }
                   val close = TextView(this).apply {
                       text = "✕"
@@ -326,6 +466,7 @@ jobs:
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
                       addView(handle)
+                      addView(minimize)
                       addView(close)
                   }
 
@@ -338,14 +479,30 @@ jobs:
                       visibility = View.GONE
                       background = GradientDrawable().apply {
                           cornerRadius = dp(14).toFloat()
-                          setColor(Color.parseColor("#EE1E1E2E"))
+                          setColor(Color.parseColor("#F00B1D3A"))
+                          setStroke(dp(1), Color.parseColor("#66FFD369"))
                       }
                       addView(answer)
                   }
                   panel = sv
 
+                  // Маленький кружок в свёрнутом виде
+                  val dot = TextView(this).apply {
+                      text = "🎄"
+                      textSize = 12f
+                      gravity = Gravity.CENTER
+                      alpha = 0.6f
+                      visibility = View.GONE
+                      setPadding(dp(8), dp(6), dp(8), dp(6))
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.OVAL
+                          setColor(Color.parseColor("#E6D62839"))
+                      }
+                  }
+
                   val box = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
+                      addView(dot)
                       addView(row)
                       addView(sv, LinearLayout.LayoutParams(dp(290), dp(260)))
                   }
@@ -363,25 +520,20 @@ jobs:
                       y = dp(220)
                   }
 
-                  // Перетаскивание за кнопку; короткий тап = скан экрана
-                  var startX = 0; var startY = 0; var touchX = 0f; var touchY = 0f; var moved = false
-                  handle.setOnTouchListener { _, e ->
-                      when (e.action) {
-                          MotionEvent.ACTION_DOWN -> {
-                              startX = params.x; startY = params.y
-                              touchX = e.rawX; touchY = e.rawY; moved = false
-                          }
-                          MotionEvent.ACTION_MOVE -> {
-                              val dx = (e.rawX - touchX).toInt()
-                              val dy = (e.rawY - touchY).toInt()
-                              if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true
-                              params.x = startX + dx
-                              params.y = startY + dy
-                              wm.updateViewLayout(box, params)
-                          }
-                          MotionEvent.ACTION_UP -> if (!moved) scan()
-                      }
-                      true
+                  var panelWasOpen = false
+                  minimize.setOnClickListener {
+                      panelWasOpen = sv.visibility == View.VISIBLE
+                      row.visibility = View.GONE
+                      sv.visibility = View.GONE
+                      dot.visibility = View.VISIBLE
+                  }
+
+                  // Тап по 🔍 = скан экрана; тап по кружку = развернуть
+                  attachDrag(handle) { scan() }
+                  attachDrag(dot) {
+                      dot.visibility = View.GONE
+                      row.visibility = View.VISIBLE
+                      if (panelWasOpen) sv.visibility = View.VISIBLE
                   }
 
                   wm.addView(box, params)
@@ -511,6 +663,111 @@ jobs:
                   projection?.stop()
                   if (::bgThread.isInitialized) bgThread.quitSafely()
                   super.onDestroy()
+              }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/screenask
+          cat > app/src/main/java/com/example/screenask/Views.kt <<'EOF_FILE'
+          package com.example.screenask
+
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.Path
+          import android.view.View
+          import kotlin.math.sin
+          import kotlin.random.Random
+
+          /** Падающий снег */
+          class SnowView(ctx: Context) : View(ctx) {
+
+              private class Flake(
+                  var x: Float, var y: Float, var r: Float,
+                  var speed: Float, var drift: Float, var phase: Float
+              )
+
+              private val flakes = ArrayList<Flake>()
+              private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+              private val d = resources.displayMetrics.density
+              private var t = 0f
+
+              private fun spawn(old: Flake?, anywhereY: Boolean): Flake {
+                  val x = Random.nextFloat() * width
+                  val y = if (anywhereY) Random.nextFloat() * height else -10f * d
+                  val r = (1.5f + Random.nextFloat() * 3f) * d
+                  val speed = (0.6f + Random.nextFloat() * 1.6f) * d
+                  val drift = (0.2f + Random.nextFloat() * 0.8f) * d
+                  val phase = Random.nextFloat() * 6.28f
+                  if (old == null) return Flake(x, y, r, speed, drift, phase)
+                  old.x = x; old.y = y; old.r = r; old.speed = speed; old.drift = drift; old.phase = phase
+                  return old
+              }
+
+              override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+                  flakes.clear()
+                  if (w > 0 && h > 0) repeat(80) { flakes.add(spawn(null, true)) }
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  t += 0.02f
+                  for (f in flakes) {
+                      f.y += f.speed
+                      f.x += sin(t + f.phase) * f.drift
+                      if (f.y > height + f.r) spawn(f, false)
+                      paint.alpha = (110 + (f.r / d) * 35).toInt().coerceAtMost(255)
+                      canvas.drawCircle(f.x, f.y, f.r, paint)
+                  }
+                  postInvalidateOnAnimation()
+              }
+          }
+
+          /** Мигающая гирлянда */
+          class GarlandView(ctx: Context) : View(ctx) {
+
+              private val d = resources.displayMetrics.density
+              private val colors = intArrayOf(
+                  Color.parseColor("#FF4D5E"), Color.parseColor("#FFD369"),
+                  Color.parseColor("#4ADE80"), Color.parseColor("#5AB0FF")
+              )
+              private val wire = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  style = Paint.Style.STROKE
+                  strokeWidth = 2f * d
+                  color = Color.parseColor("#55FFFFFF")
+              }
+              private val bulb = Paint(Paint.ANTI_ALIAS_FLAG)
+              private var tick = 0
+
+              override fun onMeasure(w: Int, h: Int) {
+                  setMeasuredDimension(MeasureSpec.getSize(w), (56 * d).toInt())
+              }
+
+              override fun onDraw(c: Canvas) {
+                  val w = width.toFloat()
+                  val sag = 24f * d
+                  val path = Path().apply {
+                      moveTo(0f, 0f)
+                      quadTo(w / 2, sag * 2, w, 0f)
+                  }
+                  c.drawPath(path, wire)
+
+                  val n = 10
+                  for (i in 0..n) {
+                      val t = i / n.toFloat()
+                      val x = 2 * (1 - t) * t * (w / 2) + t * t * w
+                      val y = 2 * (1 - t) * t * (sag * 2) + 6f * d
+                      val on = ((tick / 12) + i) % 2 == 0
+                      bulb.color = colors[i % colors.size]
+                      if (on) {
+                          bulb.alpha = 70
+                          c.drawCircle(x, y, 11f * d, bulb)
+                      }
+                      bulb.color = colors[i % colors.size]
+                      bulb.alpha = if (on) 255 else 120
+                      c.drawCircle(x, y, 5f * d, bulb)
+                  }
+                  tick++
+                  postInvalidateDelayed(60)
               }
           }
           EOF_FILE
